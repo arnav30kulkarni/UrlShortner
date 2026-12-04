@@ -1,0 +1,30 @@
+# Personal learning notes
+learning.md
+
+# Go build output
+/urlshortener
+/UrlShortner
+/bin/
+*.exe
+*.test
+*.out
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Redis data files
+dump.rdb
+appendonlydir/
+
+# Frontend (later)
+node_modules/
+dist/
+build/
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+*.log
