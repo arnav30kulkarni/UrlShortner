@@ -56,142 +56,27 @@ The `/{code}` route is what makes pasting a short link into the browser redirect
 ```
 UrlShortner/
 ├── README.md
-├── go.mod
-├── main.go          # server, handlers, Redis storage
-└── main_test.go     # httptest-based tests
+├── learning.md
+└── server/
+    ├── go.mod
+    ├── main.go          # server setup, handlers, code generation
+    ├── store.go         # Store interface, in-memory and Redis implementations
+    └── main_test.go     # httptest-based tests
 ```
+
+## Build stages
+
+Storage sits behind a small `Store` interface (`Set` only if the code is free, and `Get`), so the handlers never change when the backend does.
+
+1. **In-memory**: `map` guarded by `sync.RWMutex`. Build `/set` and `/get`, check with `go run -race .`.
+2. **Redis**: second implementation using `go-redis` (`SETNX` / `GET`). Swap it in `main()`.
+3. **Redirect**: add `GET /{code}` with a `302`.
+
+Note: `GET /{code}` is a wildcard, so it would also match `/set` and `/get`. Go's `ServeMux` picks the more specific pattern (`GET /set` wins), so those still work.
 
 ---
 
-## Simple implementation
-
-This is the core of the project in one file. Read it top to bottom to see the whole flow.
-
-```go
-package main
-
-import (
-	"context"
-	"crypto/rand"
-	"errors"
-	"fmt"
-	"log"
-	"math/big"
-	"net/http"
-	"net/url"
-	"strings"
-
-	"github.com/redis/go-redis/v9"
-)
-
-const (
-	alphabet  = "abcdefghijklmnopqrstuvwxyz0123456789"
-	codePrefix = "sUrl"
-	redisPrefix = "url:" // keys in Redis look like url:sUrl8701b
-)
-
-var rdb = redis.NewClient(&redis.Options{Addr: "localhost:6379"})
-var ctx = context.Background()
-
-// newCode builds "sUrl" + 5 random characters using crypto/rand.
-func newCode() (string, error) {
-	b := make([]byte, 5)
-	for i := range b {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
-		if err != nil {
-			return "", err
-		}
-		b[i] = alphabet[n.Int64()]
-	}
-	return codePrefix + string(b), nil
-}
-
-// validURL checks that the input is an absolute http(s) URL with a host.
-func validURL(raw string) bool {
-	u, err := url.ParseRequestURI(raw)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
-}
-
-// GET /set?url=<original>  ->  "sUrl8701b"
-func setHandler(w http.ResponseWriter, r *http.Request) {
-	original := r.URL.Query().Get("url")
-	if !validURL(original) {
-		http.Error(w, "invalid or missing url", http.StatusBadRequest)
-		return
-	}
-
-	// Retry a few times in the unlikely case the random code already exists.
-	for i := 0; i < 5; i++ {
-		code, err := newCode()
-		if err != nil {
-			http.Error(w, "could not create code", http.StatusInternalServerError)
-			return
-		}
-		// SETNX: only writes if the key does not exist yet (atomic in Redis).
-		ok, err := rdb.SetNX(ctx, redisPrefix+code, original, 0).Result()
-		if err != nil {
-			http.Error(w, "storage error", http.StatusInternalServerError)
-			return
-		}
-		if ok {
-			fmt.Fprint(w, code)
-			return
-		}
-	}
-	http.Error(w, "could not create unique code", http.StatusInternalServerError)
-}
-
-// lookup returns the original URL for a code, or redis.Nil if it does not exist.
-func lookup(code string) (string, error) {
-	return rdb.Get(ctx, redisPrefix+code).Result()
-}
-
-// GET /get?url=sUrl8701b  ->  "https://example.com"
-func getHandler(w http.ResponseWriter, r *http.Request) {
-	code := r.URL.Query().Get("url")
-	if code == "" {
-		http.Error(w, "missing code", http.StatusBadRequest)
-		return
-	}
-	original, err := lookup(code)
-	if errors.Is(err, redis.Nil) {
-		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
-		http.Error(w, "storage error", http.StatusInternalServerError)
-		return
-	}
-	fmt.Fprint(w, original)
-}
-
-// GET /{code}  ->  302 redirect to the original URL (paste in browser and go)
-func redirectHandler(w http.ResponseWriter, r *http.Request) {
-	code := strings.TrimPrefix(r.URL.Path, "/")
-	original, err := lookup(code)
-	if errors.Is(err, redis.Nil) {
-		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
-		http.Error(w, "storage error", http.StatusInternalServerError)
-		return
-	}
-	http.Redirect(w, r, original, http.StatusFound)
-}
-
-func main() {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /set", setHandler)
-	mux.HandleFunc("GET /get", getHandler)
-	mux.HandleFunc("GET /{code}", redirectHandler)
-
-	log.Println("listening on :8080")
-	log.Fatal(http.ListenAndServe(":8080", mux))
-}
-```
-
-Note: `GET /{code}` is a wildcard, so it would also match `/set` and `/get`. Go's `ServeMux` picks the more specific pattern (`GET /set` wins), so those still work.
+## Running it
 
 ### Running Redis locally
 
@@ -202,6 +87,7 @@ docker run -d --name redis -p 6379:6379 redis
 ### Running the server
 
 ```bash
+cd server
 go mod init urlshortener
 go get github.com/redis/go-redis/v9
 go run .
